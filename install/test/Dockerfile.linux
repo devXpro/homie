@@ -1,0 +1,14 @@
+# Test images for install/test/run.sh (names homie-t41-*).
+#   base:    Debian with curl and sudo, for the --no-start flows (small, so emulated CPUs such as armv7 build in minutes)
+#   systemd: base plus systemd as PID 1 and socat, for the real service tests
+FROM debian:bookworm-slim AS base
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates sudo procps \
+	&& rm -rf /var/lib/apt/lists/*
+
+FROM base AS systemd
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv socat \
+	&& rm -rf /var/lib/apt/lists/*
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
