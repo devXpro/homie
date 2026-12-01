@@ -5,23 +5,23 @@
 class Homie < Formula
   desc "LLM-first home hub: ChatGPT and Claude control your devices through your own Cloudflare tunnel"
   homepage "https://github.com/devXpro/homie"
-  version "0.2.0"
+  version "0.3.0"
   license "MIT"
 
   depends_on "cloudflared"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/devXpro/homie/releases/download/v0.2.0/homed_0.2.0_darwin_amd64.tar.gz"
-      sha256 "32938b2a7cef281296299dd6de8fb7b5623e1170009975be2ee7ef876819fc2a"
+      url "https://github.com/devXpro/homie/releases/download/v0.3.0/homed_0.3.0_darwin_amd64.tar.gz"
+      sha256 "c22c1ba1d929a4bf69703175b3fc5495a16a26e95f4a5c07219c86dafdc93bdc"
 
       define_method(:install) do
         bin.install "homed"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/devXpro/homie/releases/download/v0.2.0/homed_0.2.0_darwin_arm64.tar.gz"
-      sha256 "7f84f4c20796b50dae4f4176bbaad03cb1957213bd4e25467816df8d45a40366"
+      url "https://github.com/devXpro/homie/releases/download/v0.3.0/homed_0.3.0_darwin_arm64.tar.gz"
+      sha256 "18f248456a2c8bf1108a3798ab5eba39614ee17c809dd8f16f4811de14babc1c"
 
       define_method(:install) do
         bin.install "homed"
@@ -31,22 +31,22 @@ class Homie < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/devXpro/homie/releases/download/v0.2.0/homed_0.2.0_linux_amd64.tar.gz"
-      sha256 "a2b29cbe4b3d0062fec44be8663da0518f2d9f30a4f9efc95504f33358f6ba21"
+      url "https://github.com/devXpro/homie/releases/download/v0.3.0/homed_0.3.0_linux_amd64.tar.gz"
+      sha256 "f2d8cdd13333ae8b696676f4dc35c769a73f88f0d44114e94cadbae032f26d03"
       define_method(:install) do
         bin.install "homed"
       end
     end
     if Hardware::CPU.arm? && !Hardware::CPU.is_64_bit?
-      url "https://github.com/devXpro/homie/releases/download/v0.2.0/homed_0.2.0_linux_armv7.tar.gz"
-      sha256 "c5e4950c9c95227ab470d8327cefa082a2272d2c7cb5b57a3f47a6990ee8c571"
+      url "https://github.com/devXpro/homie/releases/download/v0.3.0/homed_0.3.0_linux_armv7.tar.gz"
+      sha256 "048f7224e4ca4b4cf53d543041568829cf27458438ff2136e279bb7dad94fc2e"
       define_method(:install) do
         bin.install "homed"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/devXpro/homie/releases/download/v0.2.0/homed_0.2.0_linux_arm64.tar.gz"
-      sha256 "a3bbbebbbb9b99da8ea1c1546c05a3bc4ef21334c2cef2857976e368a064855e"
+      url "https://github.com/devXpro/homie/releases/download/v0.3.0/homed_0.3.0_linux_arm64.tar.gz"
+      sha256 "23dc6693f65dec70144f2a8d17ea2424867ccf34848c1a913246c7a8d1645564"
       define_method(:install) do
         bin.install "homed"
       end
