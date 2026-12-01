@@ -107,4 +107,7 @@ type Auditor interface {
 var (
 	ErrUnknownTool = errors.New("unknown tool")
 	ErrPluginDown  = errors.New("plugin is not running")
+	// ErrNoOneToAsk is a tool that asked the person a question in a call nobody can answer: only the admin shows
+	// questions, not assistants or the CLI.
+	ErrNoOneToAsk = errors.New("the tool asks a question, which only the Homie admin can show")
 )

@@ -32,7 +32,7 @@ The gatekeeper's endpoints are documented in its [README](https://github.com/dev
 - **Errors are the gatekeeper's form**: `{"error":"<code>","message":"…"}`. Some answers add flat extra keys next to
   them:
   - `400 invalid_args` adds `"fields":[{"path":"/percent","code":"maximum","message":"must be at most 100"}]` (tool
-    arguments, JSON Pointer paths);
+    arguments, JSON Pointer paths); `400 invalid_input` adds the same for the answer to a tool's question;
   - `409 call_running` adds `"callId"`, `409 job_running` adds `"jobId"`.
 - Every mutating request needs `X-Homie: 1`, a same-origin `Origin`/`Sec-Fetch-Site` when the browser sends them, and
   `Content-Type: application/json` when it has a body (else `415 unsupported_media_type`). Bodies are at most 1 MiB
@@ -48,8 +48,9 @@ The gatekeeper's endpoints are documented in its [README](https://github.com/dev
   not use, nor anyone else's activity. The admin socket (the homed CLI on the home box) is the local operator and may
   do everything.
 - Rate limit: 600 requests a minute per session → `429 rate_limited` with `Retry-After`.
-- Codes used besides the gatekeeper's: `invalid_json`, `invalid_args`, `unsupported_media_type`, `too_large`,
-  `unknown_tool`, `no_inventory`, `call_running`, `job_running`, `downgrade`, `tool_failed` (422), `timeout` (504),
+- Codes used besides the gatekeeper's: `invalid_json`, `invalid_args`, `invalid_input`, `unsupported_media_type`,
+  `too_large`, `unknown_tool`, `no_inventory`, `call_running`, `no_question` (409), `job_running`, `downgrade`,
+  `tool_failed` (422), `timeout` (504),
   `plugin_unavailable` (503), `home_not_ready` (503: no tunnel, not set up, or the feature is not available),
   `upstream` (502), `method_not_allowed` (405), `rate_limited`, `conflict`, `not_found`, `forbidden`, `internal`, and
   `misdirected` (421, on any path: the Host is not the current public host — for instance the old address after a
@@ -111,11 +112,20 @@ schema, else a required string property named like the plugin id, `device` or `i
  "state":"running","startedAt":"…","endedAt?":"…","durationMs?":41234,"timeoutMs":180000,
  "progress?":{"progress":1,"total?":2,"message?":"Press OK on the TV remote",
               "messageI18n?":{"ru":"Нажмите OK на пульте телевизора"}},
+ "input?":{"id":"q_k3j…","message":"Enter the code the TV shows on its screen.",
+           "schema":{"type":"object","properties":{"code":{"type":"string","title":"Code","minLength":1}},"required":["code"]},
+           "i18n?":{"ru":{"message?":"Введите код с экрана телевизора.","properties?":{"code":"Код с экрана"}}}},
  "result?":{"text":"Living room TV is paired.","structured?":{…}},
  "error?":{"code":"timeout","message":"the tool did not answer within 180 s"}}
 ```
 - `state`: `running`; `ok` (ran, `result` set); `failed` (ran and reported `isError`; `result.text` is the plugin's own
-  text); `error` (could not run: `error.code` is `plugin_unavailable|timeout|unknown_tool|internal`); `cancelled`.
+  text); `error` (could not run: `error.code` is `plugin_unavailable|timeout|no_answer|unknown_tool|needs_admin|internal`);
+  `cancelled`.
+- `input`: the question the running tool asks the person who started the call (from the admin only), until they
+  answer it with `POST /calls/{id}/input`; `schema` is a flat form (string, number, integer, boolean, string enum
+  properties). A new question has a new `id`. A call started on the admin socket (or by an assistant) cannot ask: it
+  ends with `error.code` `needs_admin`. The tool's timeout runs on while it waits: a call that times out while its
+  question is open ends with `error.code` `no_answer`.
 - `args` are redacted before they are echoed back or sent over events.
 - The hub keeps finished calls for 15 minutes (at most 100), so a reloaded page can find them.
 
@@ -184,6 +194,7 @@ kinds, by severity:
 | `GET /calls` | owner | `?state=running` | `200 {"items":[Call…]}` |
 | `GET /calls/{id}` | owner | — | `200 Call` |
 | `DELETE /calls/{id}` | owner | — | `202 Call` |
+| `POST /calls/{id}/input` | owner (the person who started the call) | `{"question":"q_k3j…","action":"accept\|decline\|cancel","content?":{"code":"12345678"}}` (`content` with `accept`) | `200 Call` (the question gone; the tool goes on); `400 invalid_input` (+`fields`, the answer against the question's form), `400 invalid_args` (the request), `403 forbidden` (someone else's call), `404 not_found`, `409 no_question` (the call does not wait for this question: answered, replaced or over). After `cancel` the tool undoes what it started, and a call that then fails ends `cancelled` |
 | `GET /jobs` | owner | `?state=running` | `200 {"items":[Job…]}` |
 | `GET /jobs/{id}` | owner | — | `200 Job` |
 | `GET /activity` | session | `?person=<id>&plugin=<id>&tool=<name>&via=chatgpt,claude&status=ok\|failed&since=&until=&cursor=&limit=` | `200 {"items":[ActivityItem…],"nextCursor?":"…"}`; a member sees only their own (their `person` filter is forced) |

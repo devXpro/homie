@@ -1,7 +1,7 @@
 import { ActionSheet, Button, currentLang, isApiError, ProgressBar, seg, Sheet, SheetFooter, Spinner, SuccessCheck, toast, useNow } from '@devxpro/mcp-gatekeeper-ui'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { TriangleAlert } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router'
 import { homeApi, invalidFields, isInvalid, pointedAt } from '@/lib/api'
@@ -9,15 +9,16 @@ import { errorText } from '@/lib/errors'
 import { callBus, useEventsConnected } from '@/lib/events'
 import { fmtClock } from '@/lib/format'
 import { hq, useCall, useInventory, usePlugin } from '@/lib/queries'
+import { questionMessage, questionTool } from '@/lib/question'
 import { buildFields, initialValues, serverErrors, validate, type FieldErrors, type FormValues } from '@/lib/schema'
 import { fieldCount, groupTools, isDestructive, progressMessage, toolDescription, toolTitle } from '@/lib/tools'
-import type { Call, List, PluginDetail, Tool } from '@/lib/types'
+import type { Call, CallInput, List, PluginDetail, Tool } from '@/lib/types'
 import { ResultView, type FollowUpContext } from './ResultView'
 import { SchemaForm } from './SchemaForm'
 
-// The run sheet: an admin tool as a form, then the call with its progress, then the result
-// with follow-up actions. Calls are detached from the page: closing the sheet never cancels; the running-action
-// pill reopens it, and a toast says when a call ends while its sheet is closed.
+// The run sheet: an admin tool as a form, then the call with its progress and the questions the tool asks on the
+// way, then the result with follow-up actions. Calls are detached from the page: closing the sheet never cancels; the
+// running-action pill reopens it, and a toast says when a call asks a question or ends while its sheet is closed.
 
 export interface RunRequest {
   tool: Tool
@@ -30,6 +31,8 @@ export interface RunRequest {
 
 /** Calls started from a run sheet; only they get the "done" toast. */
 const myCalls = new Set<string>()
+/** The last question of each of myCalls the sheet has seen, by call id: a question gets one toast at most. */
+const seenQuestion = new Map<string, string>()
 
 function toolFromCache(qc: QueryClient, pluginId: string, name: string) {
   return qc.getQueryData<PluginDetail>(hq.plugin(pluginId))?.tools.find((t) => t.name === name)
@@ -129,17 +132,27 @@ export function RunSheet() {
     shownCall.current = shown?.callId
   }, [shown])
 
-  // A call that ends while its sheet is closed gets a toast.
+  // A call that asks a question or ends while its sheet is closed gets a toast.
   useEffect(
     () =>
       callBus.on((c) => {
-        if (c.state === 'running' || !myCalls.has(c.id)) return
+        if (!myCalls.has(c.id)) return
+        const title = () => {
+          const tool = toolFromCache(qc, c.pluginId, c.tool)
+          return tool ? toolTitle(tool, currentLang()) : c.title
+        }
+        if (c.state === 'running') {
+          if (c.input && seenQuestion.get(c.id) !== c.input.id) {
+            seenQuestion.set(c.id, c.input.id)
+            if (shownCall.current !== c.id) toast(t('run.question_bg', { title: title() }), 'info')
+          }
+          return
+        }
         myCalls.delete(c.id)
+        seenQuestion.delete(c.id)
         if (shownCall.current === c.id) return
-        const tool = toolFromCache(qc, c.pluginId, c.tool)
-        const title = tool ? toolTitle(tool, currentLang()) : c.title
-        if (c.state === 'ok') toast(t('run.done_bg', { title }), 'success')
-        else if (c.state !== 'cancelled') toast(t('run.failed_bg', { title }), 'warning')
+        if (c.state === 'ok') toast(t('run.done_bg', { title: title() }), 'success')
+        else if (c.state !== 'cancelled') toast(t('run.failed_bg', { title: title() }), 'warning')
       }),
     [qc, t],
   )
@@ -208,7 +221,8 @@ function RunContent({
       setOtherErrors([])
       try {
         const created = await homeApi.post<Call>(`/tools/${seg(tool.name)}/calls`, { args })
-        qc.setQueryData(hq.call(created.id), created)
+        // An event may have come first with a newer state of the call (progress, a question): that one stays.
+        qc.setQueryData<Call>(hq.call(created.id), (old) => old ?? created)
         myCalls.add(created.id)
         setCallId(created.id)
         onCallShown(created.id)
@@ -338,6 +352,9 @@ function RunContent({
         {toolTitle(tool, lang)}
       </Button>
     )
+  } else if (c?.state === 'running' && c.input) {
+    // The tool asks the person something on the way; a new question (a new id) starts with a fresh form.
+    body = <Question key={c.input.id} call={c} input={c.input} />
   } else if (!c || c.state === 'running') {
     body = <Running call={c} tool={tool} />
     footer = (
@@ -432,6 +449,112 @@ function Outcome({ icon, title, text }: { icon: 'warning' | 'none'; title: strin
       <h3 className="mt-3 type-title-3">{title}</h3>
       {text && <p className="mt-2 max-w-md type-body whitespace-pre-line text-label-2">{text}</p>}
     </div>
+  )
+}
+
+/**
+ * Question is what a running call asks the person who started it: the message, the form of the question's schema
+ * (the tool forms' engine), Continue and Cancel. Cancel closes the question (action "cancel"): the tool undoes what it
+ * started and the hub ends the call as cancelled.
+ */
+function Question({ call, input }: { call: Call; input: CallInput }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const lang = currentLang()
+  const tool = useMemo(() => questionTool(call, input), [call, input])
+  const fields = useMemo(() => buildFields(tool, lang), [tool, lang])
+  const [values, setValues] = useState<FormValues>(() => initialValues(fields))
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [otherErrors, setOtherErrors] = useState<string[]>([])
+  const [sending, setSending] = useState<'accept' | 'cancel'>()
+  const form = useRef<HTMLFormElement>(null)
+  const messageId = useId()
+
+  // The first field takes the focus when the question appears (each question mounts anew: see its key).
+  useEffect(() => {
+    const id = requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus())
+    return () => cancelAnimationFrame(id)
+  }, [])
+
+  const answer = async (action: 'accept' | 'cancel', content?: Record<string, unknown>) => {
+    setSending(action)
+    setOtherErrors([])
+    try {
+      const next = await homeApi.post<Call>(`/calls/${seg(call.id)}/input`, { question: input.id, action, content })
+      // An event may have moved the call on first (the question gone, the next one, the end): that one is newer.
+      qc.setQueryData<Call>(hq.call(next.id), (old) => (old && old.input?.id !== input.id ? old : next))
+    } catch (err) {
+      if (isApiError(err, 'no_question')) {
+        // Answered elsewhere, replaced by a newer question, or the call ended: show the call as it is now.
+        toast(errorText(err, t), 'info')
+        void qc.invalidateQueries({ queryKey: hq.call(call.id) })
+      } else if (isInvalid(err)) {
+        const mapped = serverErrors(tool, fields, invalidFields(err), t)
+        setErrors(mapped.errors)
+        setOtherErrors(mapped.other.length ? mapped.other : Object.keys(mapped.errors).length ? [] : [errorText(err, t)])
+      } else {
+        toast(errorText(err, t), 'warning')
+      }
+    } finally {
+      setSending(undefined)
+    }
+  }
+
+  const submit = () => {
+    const v = validate(tool, fields, values, t)
+    setErrors(v.errors)
+    if (Object.keys(v.errors).length > 0) {
+      requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
+      return
+    }
+    void answer('accept', v.args)
+  }
+
+  return (
+    <>
+      <form
+        id="question-form"
+        ref={form}
+        noValidate
+        aria-labelledby={messageId}
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
+        <div aria-live="polite" className="mb-5">
+          <p id={messageId} className="type-title-3 text-balance">
+            {questionMessage(input, lang)}
+          </p>
+        </div>
+        <SchemaForm
+          fields={fields}
+          values={values}
+          errors={errors}
+          onChange={(v) => setValues(v)}
+          onBlur={(pointer) => {
+            const v = validate(tool, fields, values, t)
+            setErrors((old) => {
+              const rest = Object.fromEntries(Object.entries(old).filter(([k]) => k !== pointer))
+              return v.errors[pointer] ? { ...rest, [pointer]: v.errors[pointer] } : rest
+            })
+          }}
+        />
+        {otherErrors.length > 0 && (
+          <p role="alert" className="mt-4 type-footnote text-danger-text">
+            {otherErrors.join(' ')}
+          </p>
+        )}
+      </form>
+      <SheetFooter>
+        <Button type="submit" form="question-form" variant="filled" size="lg" loading={sending === 'accept'} disabled={!!sending}>
+          {t('run.answer')}
+        </Button>
+        <Button variant="plain" size="lg" loading={sending === 'cancel'} disabled={!!sending} onClick={() => void answer('cancel')}>
+          {t('run.cancel')}
+        </Button>
+      </SheetFooter>
+    </>
   )
 }
 

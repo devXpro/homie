@@ -21,12 +21,15 @@ export const homeApi = client('/home')
 /** firstrunApi is /api/firstrun/*, the LAN first-run page's own API (plain HTTP, a PIN cookie). */
 export const firstrunApi = client('/firstrun')
 
-/** isInvalid: a validation refusal, whichever name the hub gives it (the gatekeeper's `invalid`, or `invalid_args`). */
+/**
+ * isInvalid: a validation refusal, whichever name the hub gives it (the gatekeeper's `invalid`, `invalid_args` of a
+ * tool's form, or `invalid_input` of an answer to a call's question).
+ */
 export function isInvalid(err: unknown): err is ApiError {
-  return err instanceof ApiError && (err.code === 'invalid' || err.code === 'invalid_args')
+  return err instanceof ApiError && (err.code === 'invalid' || err.code === 'invalid_args' || err.code === 'invalid_input')
 }
 
-/** invalidFields: the fields a 400 invalid_args marks (JSON Pointer paths), for the tool's form. */
+/** invalidFields: the fields a 400 invalid_args or invalid_input marks (JSON Pointer paths), for the form. */
 export function invalidFields(err: unknown): FieldError[] {
   const fields = err instanceof ApiError ? err.details.fields : undefined
   return Array.isArray(fields) ? (fields as FieldError[]) : []

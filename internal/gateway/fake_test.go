@@ -84,6 +84,8 @@ func (f *fakeHost) Call(ctx context.Context, caller hub.Caller, name string, arg
 		return hub.Result{}, hub.ErrPluginDown
 	case "gone":
 		return hub.Result{}, hub.ErrUnknownTool
+	case "asks":
+		return hub.Result{}, fmt.Errorf("%s: %w", name, hub.ErrNoOneToAsk)
 	case "timeout":
 		return hub.Result{}, context.DeadlineExceeded
 	case "hang":

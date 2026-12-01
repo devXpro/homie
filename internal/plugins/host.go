@@ -323,7 +323,8 @@ func (h *Host) findLocked(id string) *plugin {
 	return nil
 }
 
-// Call runs a tool. See hub.ToolHost. A context from WithProgress also receives the plugin's progress reports.
+// Call runs a tool. See hub.ToolHost. A context from WithProgress also receives the plugin's progress reports, and one
+// from WithQuestions answers the tool's questions (without it, a question fails the call with hub.ErrNoOneToAsk).
 func (h *Host) Call(ctx context.Context, caller hub.Caller, name string, args json.RawMessage) (hub.Result, error) {
 	tool, session, err := h.lookup(name)
 	if err != nil {

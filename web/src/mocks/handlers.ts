@@ -1,6 +1,7 @@
 // MSW handlers for everything the admin calls: the gatekeeper's API (/api/me, /api/auth/*, /api/account/*, the
-// consent API) and Homie's own (/api/home/*: plugins with a fake homie-tv, calls with progress, jobs, the activity
-// log, settings, the tunnel, the event stream by SSE and by long-polling) and the LAN first-run API (/api/firstrun/*).
+// consent API) and Homie's own (/api/home/*: plugins with a fake homie-tv, calls with progress and questions, jobs,
+// the activity log, settings, the tunnel, the event stream by SSE and by long-polling) and the LAN first-run API
+// (/api/firstrun/*).
 // They follow the rules the SPA can see: sessions, the X-Homie header, owners and the superadmin, step-up, invites
 // with a term and devices, co-owners, the error form {"error","message"}.
 
@@ -11,11 +12,13 @@ import type {
   ActivityItem,
   Bootstrap,
   Call,
+  CallInputText,
   CallProgress,
   FirstRunState,
   HomeAccount,
   Job,
   JobKind,
+  JSONSchema,
   Lang,
   Overview,
   PluginDetail,
@@ -311,11 +314,37 @@ function overview(): Overview {
   return { home: { name: db.home.name }, tunnel: db.tunnel, plugins: db.plugins.map(summary), attention, recent }
 }
 
+/**
+ * schemaErrors validates a value (a tool's arguments, the answer to a question) with a JSON Schema: undefined when it
+ * passes, else the fields that fail.
+ */
+function schemaErrors(schema: JSONSchema, value: unknown) {
+  const result = new Validator(schema as Schema, '2020-12', false).validate(value)
+  if (result.valid) return undefined
+  return result.errors
+    .filter((e) => e.keyword !== 'properties' && e.instanceLocation !== '#')
+    .map((e) => ({ path: e.instanceLocation.replace(/^#/, ''), code: e.keyword, message: e.error }))
+}
+
 // ---------------------------------------------------------------- the fake homie-tv
+
+/** The person's answer to a question (POST /calls/{id}/input). */
+interface Reply {
+  action: 'accept' | 'decline' | 'cancel'
+  content?: Record<string, unknown>
+}
+
+/** A question a call waits on, and its answer once it has come. */
+interface Waiting {
+  id: string
+  reply?: Reply
+}
 
 interface Ctx {
   progress: (message: string, ru: string, progress?: number, total?: number) => void
   sleep: (t: number) => Promise<void>
+  /** ask shows a question in the call (Call.input) and waits for the answer; a DELETE ends the wait, as with sleep */
+  ask: (message: string, schema: JSONSchema, ru: CallInputText) => Promise<Reply>
 }
 
 interface Outcome {
@@ -336,6 +365,10 @@ function pick(p: MockPlugin, ref: unknown): MockTV | Outcome {
 }
 
 const isTV = (x: MockTV | Outcome): x is MockTV => 'host' in x
+
+/** tv_pair_code's question, as homie-tv asks it (its field is not named like a secret, so the code shows); the mock TV shows the code PAIRING_CODE. */
+const CODE_FORM: JSONSchema = { type: 'object', properties: { onscreen: { type: 'string', title: 'Code', minLength: 1, maxLength: 16 } }, required: ['onscreen'] }
+const PAIRING_CODE = '12345678'
 
 async function runTv(name: string, args: Record<string, unknown>, p: MockPlugin, ctx: Ctx): Promise<Outcome> {
   const home = livingRoom(db.lang)
@@ -403,6 +436,29 @@ async function runTv(name: string, args: Record<string, unknown>, p: MockPlugin,
       emitPlugin(p)
       return { ok: true, text: `Paired with ${t.name}.`, structured: { tv: tvInfo(t) } }
     }
+    case 'tv_pair_code': {
+      const t = pick(p, args.tv)
+      if (!isTV(t)) return t
+      await ctx.sleep(ms(900))
+      if (t.power === 'offline') return { ok: false, text: `${t.name} is off or not on the network. Turn it on, then pair it again.` }
+      // The TV shows a code on its screen and the call asks for it; a wrong code asks again.
+      let message = `Enter the code ${t.name} shows on its screen.`
+      let ru = `Введите код с экрана телевизора «${t.name}».`
+      for (;;) {
+        const reply = await ctx.ask(message, CODE_FORM, { message: ru, properties: { onscreen: 'Код с экрана' } })
+        // The person closed the question: the TV hides its code (after a cancel the call ends as cancelled).
+        if (reply.action !== 'accept') return { ok: false, text: `Pairing ${t.name} with a code was cancelled; it is not paired.` }
+        const code = String(reply.content?.onscreen ?? '').replace(/\s+/g, '')
+        ctx.progress('Checking the code', 'Проверяю код')
+        await ctx.sleep(ms(800))
+        if (code === PAIRING_CODE) break
+        message = `${t.name} did not accept the code ${code}. Check the code on the TV screen and enter it again.`
+        ru = `Телевизор «${t.name}» не принял код ${code}. Проверьте код на экране и введите его ещё раз.`
+      }
+      t.paired = true
+      emitPlugin(p)
+      return { ok: true, text: `Paired with ${t.name}.`, structured: { tv: tvInfo(t) } }
+    }
     case 'tv_remove': {
       const t = pick(p, args.tv)
       if (!isTV(t)) return t
@@ -426,6 +482,10 @@ async function runTv(name: string, args: Record<string, unknown>, p: MockPlugin,
 }
 
 const cancelled = new Set<string>()
+/** The question each call waits on, by call id; POST /calls/{id}/input leaves the answer in it. */
+const waiting = new Map<string, Waiting>()
+/** Calls whose person closed the question: as in the hub, one that then fails ends as cancelled. */
+const dismissed = new Set<string>()
 
 function startCall(p: MockPlugin, toolName: string, args: Record<string, unknown>, v: MockPerson): Call {
   const tool = p.tools.find((t) => t.name === toolName) ?? p.tools[0]
@@ -459,18 +519,29 @@ function startCall(p: MockPlugin, toolName: string, args: Record<string, unknown
         await sleep(Math.min(100, end - Date.now()))
       }
     },
+    ask: async (message, schema, ru) => {
+      const q: Waiting = { id: `q_${rand(9)}` }
+      waiting.set(call.id, q)
+      update({ input: { id: q.id, message, schema, i18n: { ru } } })
+      try {
+        while (!q.reply) {
+          if (cancelled.has(call.id)) throw new Error('cancelled')
+          await sleep(100)
+        }
+        return q.reply
+      } finally {
+        if (waiting.get(call.id) === q) waiting.delete(call.id)
+      }
+    },
   }
   void (async () => {
     try {
       const out = await runTv(toolName, args, p, ctx)
       if (call.state !== 'running') return
       const ended = new Date()
-      Object.assign(call, {
-        state: out.ok ? 'ok' : 'failed',
-        endedAt: ended.toISOString(),
-        durationMs: ended.getTime() - new Date(call.startedAt).getTime(),
-        result: out.structured === undefined ? { text: out.text } : { text: out.text, structured: out.structured },
-      })
+      const state = out.ok ? 'ok' : dismissed.has(call.id) ? 'cancelled' : 'failed'
+      Object.assign(call, { state, endedAt: ended.toISOString(), durationMs: ended.getTime() - new Date(call.startedAt).getTime() })
+      if (state !== 'cancelled') call.result = out.structured === undefined ? { text: out.text } : { text: out.text, structured: out.structured }
       emit('call', { ...call })
       logActivity({ person: { id: v.id, name: v.name }, via: 'admin', tool: tool.name, toolTitle: tool.title, pluginId: p.summary.id, args: call.args, ok: out.ok, error: out.ok ? undefined : out.text, durationMs: call.durationMs ?? 0 })
     } catch {
@@ -1270,13 +1341,8 @@ export const handlers = [
     const running = [...db.calls.values()].find((c) => c.tool === name && c.state === 'running')
     if (running) return fail(409, 'call_running', 'the tool already runs', { callId: running.id })
     const { args = {} } = await body<{ args?: Record<string, unknown> }>(request)
-    const result = new Validator(tool.inputSchema as Schema, '2020-12', false).validate(args)
-    if (!result.valid) {
-      const fields = result.errors
-        .filter((e) => e.keyword !== 'properties' && e.instanceLocation !== '#')
-        .map((e) => ({ path: e.instanceLocation.replace(/^#/, ''), code: e.keyword, message: e.error }))
-      return fail(400, 'invalid', 'invalid arguments', { fields })
-    }
+    const fields = schemaErrors(tool.inputSchema, args)
+    if (fields) return fail(400, 'invalid', 'invalid arguments', { fields })
     return HttpResponse.json(startCall(p, name, args, viewer() as MockPerson), { status: 202 })
   }),
 
@@ -1306,9 +1372,46 @@ export const handlers = [
     if (c.state === 'running') {
       cancelled.add(c.id)
       Object.assign(c, { state: 'cancelled', endedAt: nowIso(), durationMs: Date.now() - new Date(c.startedAt).getTime() })
+      delete c.input
       emit('call', { ...c })
     }
     return HttpResponse.json(c, { status: 202 })
+  }),
+
+  // The answer to the question a call waits on (Call.input), from the person who started it: accept with the form's
+  // content, decline, or cancel (the question closed: a call that then fails ends as cancelled).
+  http.post(`${H}/calls/:id/input`, async ({ request, params }) => {
+    await delay(ms(150))
+    const g = guard(request, { owner: true })
+    if (g) return g
+    const b = await body<{ question?: unknown; action?: unknown; content?: unknown }>(request)
+    if (typeof b.question !== 'string' || !b.question) {
+      return fail(400, 'invalid_args', 'question: the question being answered is required', { fields: [{ path: '/question', code: 'required', message: 'the question being answered is required' }] })
+    }
+    if (b.action !== 'accept' && b.action !== 'decline' && b.action !== 'cancel') {
+      return fail(400, 'invalid_args', 'action: must be accept, decline or cancel', { fields: [{ path: '/action', code: 'enum', message: 'must be accept, decline or cancel' }] })
+    }
+    let content: Record<string, unknown> | undefined
+    if (b.action === 'accept') {
+      const v = b.content ?? {}
+      if (typeof v !== 'object' || Array.isArray(v)) {
+        return fail(400, 'invalid_args', 'content: must be a JSON object', { fields: [{ path: '/content', code: 'type', message: 'must be a JSON object' }] })
+      }
+      content = v as Record<string, unknown>
+    }
+    const c = db.calls.get(String(params.id))
+    if (!c) return fail(404, 'not_found', 'no such call')
+    const q = waiting.get(c.id)
+    if (!q || q.id !== b.question || !c.input || c.state !== 'running') return fail(409, 'no_question', 'the call is not waiting for this answer')
+    if (content) {
+      const fields = schemaErrors(c.input.schema, content)
+      if (fields) return fail(400, 'invalid_input', 'invalid answer', { fields })
+    }
+    q.reply = { action: b.action, content }
+    if (b.action === 'cancel') dismissed.add(c.id)
+    delete c.input
+    emit('call', { ...c })
+    return HttpResponse.json(c)
   }),
 
   http.get(`${H}/jobs`, async ({ request }) => {

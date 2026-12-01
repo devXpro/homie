@@ -5,8 +5,9 @@ import { guardCSP } from '../helpers'
 
 // One story against a real homed, nothing mocked: the LAN first-run page behind its PIN, the owner's passkey from a
 // setup link (real WebAuthn ceremonies with Chrome's virtual authenticator) on the gatekeeper's onboarding, Дом, a
-// plugin tool run from the admin with live progress, the call in the activity log, and an invite for a guest with a
-// device and a term. global-setup.ts starts homed in development mode (no tunnel); run it with `make e2e`.
+// plugin tool run from the admin with live progress, an admin tool that asks questions in its window, the call in the
+// activity log, and an invite for a guest with a device and a term. global-setup.ts starts homed in development mode
+// (no tunnel); run it with `make e2e`.
 
 function env(name: string): string {
   const v = process.env[name]
@@ -86,6 +87,25 @@ test('first-run page → passkey → Дом → tool with progress → activity 
     await expect(page.getByText('released')).toBeVisible()
     await page.getByRole('button', { name: 'Готово' }).click()
     await expect(page.getByText('released')).toBeHidden()
+  })
+
+  await test.step('Fake: an admin tool asks in its own window, twice (multi round-trip through the real hub), then ends', async () => {
+    await page.getByRole('button', { name: 'Спросить имя' }).click()
+    const run = page.getByRole('dialog', { name: 'Спросить имя' })
+    await expect(run.getByText('Как вас зовут?')).toBeVisible()
+    const name = run.getByLabel('Имя', { exact: true })
+    await expect(name).toBeFocused()
+    await name.fill('again')
+    await run.getByRole('button', { name: 'Продолжить' }).click()
+    // The tool asked once more: a new question, a fresh field.
+    await expect(run.getByText('Ещё раз: как вас зовут?')).toBeVisible()
+    await expect(name).toHaveValue('')
+    await name.fill('Ann')
+    await name.press('Enter')
+    await expect(run.getByRole('heading', { name: 'Готово' })).toBeVisible()
+    await expect(run.getByText('Hello, Ann (round-2).')).toBeVisible()
+    await run.getByRole('button', { name: 'Готово' }).click()
+    await expect(run).toBeHidden()
   })
 
   await test.step('the call is in the activity log', async () => {

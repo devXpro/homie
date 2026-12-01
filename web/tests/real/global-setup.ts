@@ -37,6 +37,17 @@ async function waitForHealth(url: string, homed: ChildProcess, log: string) {
   throw new Error(`homed did not come up on ${url}:\n${readFileSync(log, 'utf8')}`)
 }
 
+async function waitForPlugin(homedBin: string, data: string, env: NodeJS.ProcessEnv) {
+  const deadline = Date.now() + 15_000
+  let list = ''
+  while (Date.now() < deadline) {
+    list = execFileSync(homedBin, ['plugin', 'list', '--data-dir', data], { env, encoding: 'utf8' })
+    if (/^fake\s+\S+\s+up\b/m.test(list)) return
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error(`the fake plugin did not come up:\n${list}`)
+}
+
 export default async function globalSetup() {
   // Under /tmp and short: the unix socket path must fit in 103 bytes.
   const work = mkdtempSync('/tmp/homie-e2e-')
@@ -48,7 +59,6 @@ export default async function globalSetup() {
 
   execFileSync('go', ['-C', repo, 'build', '-o', homedBin, './cmd/homed'], { stdio: 'inherit' })
   execFileSync('go', ['-C', repo, 'build', '-o', fakeBin, './internal/plugins/testdata/fakeplugin'], { stdio: 'inherit' })
-  execFileSync(homedBin, ['plugin', 'add', '--data-dir', data, '--id', 'fake', '--', fakeBin, 'serve'], { env, stdio: 'inherit' })
 
   const port = await freePort()
   const setupPort = await freePort()
@@ -60,11 +70,18 @@ export default async function globalSetup() {
     { env, stdio: ['ignore', out, out] },
   )
   closeSync(out)
-  await waitForHealth(`http://127.0.0.1:${port}/healthz`, homed, log)
-  const ui = await fetch(`${origin}/login`)
-  if (ui.status !== 200) {
+  try {
+    await waitForHealth(`http://127.0.0.1:${port}/healthz`, homed, log)
+    const ui = await fetch(`${origin}/login`)
+    if (ui.status !== 200) {
+      throw new Error(`homed serves no admin UI (${ui.status}): run \`make web\` first, or use \`make e2e\``)
+    }
+    // The CLI adds a plugin to the running homed over its socket, then homed starts it.
+    execFileSync(homedBin, ['plugin', 'add', '--data-dir', data, '--id', 'fake', '--', fakeBin, 'serve'], { env, stdio: 'inherit' })
+    await waitForPlugin(homedBin, data, env)
+  } catch (err) {
     homed.kill('SIGTERM')
-    throw new Error(`homed serves no admin UI (${ui.status}): run \`make web\` first, or use \`make e2e\``)
+    throw err
   }
 
   process.env.E2E_HOMED = homedBin

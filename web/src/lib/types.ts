@@ -84,6 +84,8 @@ export interface JSONSchema {
   required?: string[]
   enum?: unknown[]
   'x-enumNames'?: string[]
+  /** the labels of enum, in MCP elicitation forms (legacy, still sent) */
+  enumNames?: string[]
   oneOf?: JSONSchema[]
   anyOf?: JSONSchema[]
   const?: unknown
@@ -156,6 +158,26 @@ export interface CallProgress {
   messageI18n?: Partial<Record<Lang, string>>
 }
 
+/** A question's message and property labels in one language. */
+export interface CallInputText {
+  message?: string
+  properties?: Record<string, string>
+}
+
+/**
+ * What a running call asks the person who started it, who answers with POST /calls/{id}/input. A new question replaces
+ * the old one with a new id.
+ */
+export interface CallInput {
+  id: string
+  /** English, e.g. "Enter the code the TV shows on its screen." */
+  message: string
+  /** an MCP elicitation schema: a flat object of primitive properties */
+  schema: JSONSchema
+  /** the message and the property labels translated, by language */
+  i18n?: Partial<Record<Lang, CallInputText>>
+}
+
 export interface Call {
   id: string
   tool: string
@@ -168,6 +190,8 @@ export interface Call {
   durationMs?: number
   timeoutMs: number
   progress?: CallProgress
+  /** the question the call waits on: only while it runs */
+  input?: CallInput
   result?: { text: string; structured?: unknown }
   error?: { code: string; message: string }
 }

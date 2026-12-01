@@ -145,6 +145,7 @@ func TestMCPListAndCall(t *testing.T) {
 		"timeout": "did not answer in time",
 		"gone":    "new chat",
 		"boom":    "could not run",
+		"asks":    "Homie admin",
 	} {
 		call, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "tv_power_on", Arguments: map[string]any{"mode": mode}})
 		if err != nil || !call.IsError || !strings.Contains(text(call), want) {
@@ -156,7 +157,7 @@ func TestMCPListAndCall(t *testing.T) {
 		t.Fatalf("host call %+v", calls[0])
 	}
 	entries := e.audit.all()
-	if len(entries) != 7 {
+	if len(entries) != 8 {
 		t.Fatalf("%d activity entries", len(entries))
 	}
 	if entries[0].Caller.Via != "claude" || entries[0].Caller.PersonID != "per_alice" ||

@@ -123,7 +123,11 @@ loopback listener, one resource and its catalog, a home renamed while serving (t
 fingerprint follow), a tool the MCP server refuses being skipped, and the activity entries without validation details.
 `internal/admin` (`/api/home/*` with `httptest`): `TestRoles` runs every endpoint as anonymous, member, owner and
 step-up; redaction, SSE and the long poll, events own-only for members, the tunnel endpoints, the settings rename, the
-access-reset attention item, jobs, calls and the error form. `internal/audit`: redaction and the activity writer.
+access-reset attention item, jobs, calls and the error form, the background update checks (the hub's and the
+plugins'), and a tool's questions (`questions_test.go`: the question in the call with its form and texts, only the
+person who started the call answers and only the question shown, the answer checked against the form, a wrong answer
+asked again under a new id, closing the question ends the call as cancelled, a call cancelled or timed out while it
+asks, and `needs_admin` on the admin socket). `internal/audit`: redaction and the activity writer.
 
 ```sh
 go test -race ./internal/gateway/... ./internal/admin/... ./internal/audit/...
@@ -137,9 +141,11 @@ shutdown. The host tests build two real plugins in `TestMain` (`internal/plugins
 `pluginkit/example`) and run them as subprocesses: listing and audiences, `_meta` parsing (timeouts, inventory, bad
 values), invalid names skipped, calls with caller `_meta`, `isError`, the call timeout, a crash with last-known tools
 and `ErrPluginDown`, restart with backoff, the failing state, a missing binary, `list_changed`, the stderr log (ring and
-rotated file), the minimal env and data dir, translated tool texts and progress, run-time changes of the plugin set
-(`Add`, `Restart`, `Remove`, `Sync`, `Await`), and shutdown (SIGTERM, and SIGKILL for a plugin that ignores it). About
-5 s; no network.
+rotated file), the minimal env and data dir, translated tool texts and progress, questions (`fake_ask` over the real
+multi round-trip: two questions in one call with their form and translations, closing one, an answer outside the
+form, a failing question function, no question function → `ErrNoOneToAsk`, and an older-protocol plugin's own request
+refused), run-time changes of the plugin set (`Add`, `Restart`, `Remove`, `Sync`, `Await`), and shutdown (SIGTERM, and
+SIGKILL for a plugin that ignores it). About 5 s; no network.
 
 ```sh
 go test -race ./pluginkit/... ./internal/plugins/...
@@ -175,10 +181,13 @@ neutral: Alice, Bella, `home.example.com`, `192.0.2.x`). Scenarios are picked wi
   *offline*), events (SSE and the long-poll cursor, a rename, the tunnel changing the address), the routes (`/` is
   Homie's landing, `/connect` the package's page), the status model, the permission catalog, the host name check, the
   bootstrap's `live` choice (quick mode polls), and the JSON Schema → form rules of the device screens.
-- `npm --prefix web run e2e` — Playwright smoke (Chromium, about 1.5 min). It builds the mock bundle and serves it with
+- `npm --prefix web run e2e` — Playwright smoke (Chromium, about 2.5 min). It builds the mock bundle and serves it with
   `vite preview` under the production CSP (`internal/web/csp.txt`); any CSP violation or page error fails a test.
-  Covers: sign-in and the setup link, the Home tab and every tab, the Connect page, pairing a TV with progress, tool
-  forms and failures, installing a plugin with a step-up, inviting a guest for a week (`permissions` and
+  Covers: sign-in and the setup link, the Home tab and every tab, the Connect page, pairing a TV with progress, a
+  tool's question in its sheet (pairing with a code: the field focused and shown, a wrong code asked again with an
+  empty field, axe on the question, *Cancel* answering `cancel` and the call ending cancelled, a question while the
+  sheet is closed: the toast and the pill), tool forms and failures, installing a plugin with a step-up, inviting a
+  guest for a week (`permissions` and
   `access_until`), an expired guest and **Extend**, a co-owner invite, renaming the home, a connection check and a
   reconnect, quick mode (polling, *for trying*, the move to a domain, the address following a restart), the first-run
   page (PIN, my domain, the Cloudflare login, the taken address and *replace the record*, quick, a PIN that ran out,
@@ -186,9 +195,10 @@ neutral: Alice, Bella, `home.example.com`, `192.0.2.x`). Scenarios are picked wi
 - `npm --prefix web run screenshots` — regenerates the screenshots (phone and desktop, dark and light, every changed
   screen); `SCREENSHOTS_DIR=<dir>` sets where they go and `SHOTS='^76'` narrows them.
 - `npm --prefix web run e2e:real` (or `make e2e`, which builds the SPA first) — Playwright against a **real** homed,
-  nothing mocked: `global-setup.ts` builds homed and the fake plugin into a fresh `/tmp/homie-e2e-*` dir and runs it
-  with `--dev-origin`; one story with Chrome's virtual authenticator, from the first-run page to a tool call. About
-  15 s after the builds; `E2E_KEEP=1` keeps the dir for a look.
+  nothing mocked: `global-setup.ts` builds homed and the fake plugin into a fresh `/tmp/homie-e2e-*` dir, runs homed
+  with `--dev-origin` and adds the plugin to it with the CLI; one story with Chrome's virtual authenticator, from the
+  first-run page to a tool call with progress and a tool that asks twice in its window (`fake_ask`, the multi
+  round-trip through the real hub). About 15 s after the builds; `E2E_KEEP=1` keeps the dir for a look.
 - `go test -race ./internal/web/...` — the Go handler: SPA fallback for client routes, immutable hashed assets, 404 for
   missing assets, dotfiles never served, ETag/304, gzip, HEAD, 405, the CSP and security headers (HSTS included), the
   503 hint before `make web`, and the embedded build.

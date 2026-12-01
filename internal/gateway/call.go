@@ -107,6 +107,9 @@ func (g *Gateway) mcpToolHandler(tool hub.Tool) mcp.ToolHandler {
 			return failure("The home service for this device is not running right now. Try again later."), nil
 		case errors.Is(err, context.DeadlineExceeded):
 			return failure("The device did not answer in time. It is unknown whether it took effect."), nil
+		case errors.Is(err, hub.ErrNoOneToAsk):
+			return failure("This tool needs to ask the person something, which only the Homie admin can do. " +
+				"Tell the user to run it in the Homie admin."), nil
 		default:
 			return failure("The home hub could not run this tool."), nil
 		}

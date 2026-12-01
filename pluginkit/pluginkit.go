@@ -15,7 +15,8 @@
 //
 // The tool helpers ([Admin], [Timeout], [Inventory], [I18n]) set the tool _meta keys the hub understands and return
 // the same tool, so they chain: pluginkit.Admin(pluginkit.Timeout(tool, 3*time.Minute)). [InventoryRef] marks an input
-// property that names a device, and [Progress] reports on a long-running call.
+// property that names a device, [Progress] reports on a long-running call, and [Ask] asks the person who runs a
+// call in the admin for input, then [Answer] reads the reply in the same call.
 package pluginkit
 
 import (

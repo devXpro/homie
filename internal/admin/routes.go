@@ -23,6 +23,7 @@ func (s *Server) table() []route {
 		{"GET /calls", levelOwner, s.listCalls},
 		{"GET /calls/{id}", levelOwner, s.getCall},
 		{"DELETE /calls/{id}", levelOwner, s.cancelCall},
+		{"POST /calls/{id}/input", levelOwner, s.answerCall},
 		{"GET /jobs", levelOwner, s.listJobs},
 		{"GET /jobs/{id}", levelOwner, s.getJob},
 

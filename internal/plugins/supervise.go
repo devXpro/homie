@@ -139,6 +139,10 @@ func (h *Host) runOnce(ctx context.Context, p *plugin) (time.Duration, error) {
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
 			h.deliverProgress(p.id, req.Params)
 		},
+		// Setting it advertises the elicitation capability (form): a tool may ask the person a question.
+		ElicitationHandler: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return h.elicit(ctx, p.id, req)
+		},
 	})
 	connectCtx, cancel := context.WithTimeout(ctx, h.timing.rpcTimeout)
 	cs, err := client.Connect(connectCtx, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, nil)

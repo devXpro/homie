@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/devXpro/homie/internal/audit"
 	"github.com/devXpro/homie/internal/hub"
@@ -56,22 +59,47 @@ type callJSON struct {
 	DurationMs *int64          `json:"durationMs,omitempty"`
 	TimeoutMs  int64           `json:"timeoutMs"`
 	Progress   *progressJSON   `json:"progress,omitempty"`
+	Input      *inputJSON      `json:"input,omitempty"`
 	Result     *callResultJSON `json:"result,omitempty"`
 	Error      *callErrorJSON  `json:"error,omitempty"`
 }
 
-// callEntry is one call; c is guarded by Server.mu.
+// inputJSON is the question a running call waits on (ADMIN-API §2, Call.input); a new question has a new id.
+type inputJSON struct {
+	ID      string                          `json:"id"`
+	Message string                          `json:"message"`
+	Schema  json.RawMessage                 `json:"schema"`
+	I18n    map[string]plugins.QuestionText `json:"i18n,omitempty"`
+}
+
+// callEntry is one call; c and waiting are guarded by Server.mu.
 type callEntry struct {
 	c         callJSON
+	person    string // who started it from the admin (a person id); "" on the admin socket
 	started   time.Time
 	ended     time.Time
 	cancel    context.CancelFunc
 	cancelled bool
-	done      chan struct{}
+	// dismissed: the person closed the tool's question, so a call that then fails ends as cancelled
+	dismissed bool
+	// unanswered: the call ended while its question was open, so a timeout is the person's, not the device's
+	unanswered bool
+	done       chan struct{}
+
+	asking  sync.Mutex // one question at a time
+	waiting *waitingQuestion
 
 	// SSE throttle for progress events
 	lastSent time.Time
 	pending  bool
+}
+
+// waitingQuestion is the question a call shows until its answer arrives.
+type waitingQuestion struct {
+	id     string
+	schema *jsonschema.Schema
+	form   *jsonschema.Resolved
+	answer chan plugins.Answer // buffered: the answer handler never blocks
 }
 
 func (s *Server) startCall(q *request) error {
@@ -133,6 +161,7 @@ func (s *Server) beginCall(q *request, name string, args json.RawMessage) (*call
 			ID: "c_" + randomID(9), Tool: name, PluginID: tool.PluginID, Title: tool.Title, Args: audit.Redact(args),
 			State: "running", StartedAt: ts(start), TimeoutMs: tool.Timeout.Milliseconds(),
 		},
+		person:  caller.PersonID,
 		started: start,
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -148,6 +177,12 @@ func (s *Server) beginCall(q *request, name string, args json.RawMessage) (*call
 	s.publishCall(snapshot)
 
 	ctx = s.opts.WithProgress(ctx, func(p plugins.Progress) { s.callProgress(e, p) })
+	// Only the admin can show a tool's questions; on the admin socket a question fails the call (needs_admin).
+	if !q.local {
+		ctx = s.opts.WithQuestions(ctx, func(ctx context.Context, qn plugins.Question) (plugins.Answer, error) {
+			return s.ask(ctx, e, qn)
+		})
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -216,8 +251,9 @@ func (s *Server) finishCall(e *callEntry, res hub.Result, err error) {
 	e.c.EndedAt = optTS(end)
 	d := end.Sub(e.started).Milliseconds()
 	e.c.DurationMs = &d
+	e.c.Input, e.waiting = nil, nil
 	switch {
-	case e.cancelled && err != nil:
+	case e.cancelled && err != nil, e.dismissed && (err != nil || res.IsError):
 		e.c.State = "cancelled"
 	case err == nil && res.IsError:
 		e.c.State = "failed"
@@ -231,6 +267,9 @@ func (s *Server) finishCall(e *callEntry, res hub.Result, err error) {
 	default:
 		e.c.State = "error"
 		e.c.Error = callError(err, e.c.TimeoutMs)
+		if e.unanswered && errors.Is(err, context.DeadlineExceeded) {
+			e.c.Error = &callErrorJSON{Code: "no_answer", Message: fmt.Sprintf("the question was not answered within %d s", e.c.TimeoutMs/1000)}
+		}
 	}
 	if s.running[e.c.Tool] == e.c.ID {
 		delete(s.running, e.c.Tool)
@@ -250,9 +289,126 @@ func callError(err error, timeoutMs int64) *callErrorJSON {
 		return &callErrorJSON{Code: "timeout", Message: fmt.Sprintf("the tool did not answer within %d s", timeoutMs/1000)}
 	case errors.Is(err, hub.ErrUnknownTool):
 		return &callErrorJSON{Code: "unknown_tool", Message: "the tool is gone"}
+	case errors.Is(err, hub.ErrNoOneToAsk):
+		return &callErrorJSON{Code: "needs_admin", Message: "the tool asks a question, which only the Homie admin can show: run it there"}
 	default:
 		return &callErrorJSON{Code: "internal", Message: err.Error()}
 	}
+}
+
+// ask shows a tool's question in its call and waits for the answer of the person who started the call (POST
+// /calls/{id}/input), for the end of the call, or for its timeout. A call shows one question at a time.
+func (s *Server) ask(ctx context.Context, e *callEntry, qn plugins.Question) (plugins.Answer, error) {
+	e.asking.Lock()
+	defer e.asking.Unlock()
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(qn.Schema, &schema); err != nil {
+		return plugins.Answer{}, fmt.Errorf("the question's form: %w", err)
+	}
+	form, err := schema.Resolve(nil)
+	if err != nil {
+		return plugins.Answer{}, fmt.Errorf("the question's form: %w", err)
+	}
+	w := &waitingQuestion{id: "q_" + randomID(9), schema: &schema, form: form, answer: make(chan plugins.Answer, 1)}
+	in := &inputJSON{ID: w.id, Message: qn.Message, Schema: qn.Schema, I18n: qn.I18n}
+
+	s.mu.Lock()
+	if e.c.State != "running" {
+		s.mu.Unlock()
+		return plugins.Answer{}, context.Canceled
+	}
+	e.waiting, e.c.Input = w, in
+	snapshot := e.c
+	s.mu.Unlock()
+	s.publishCall(snapshot)
+
+	select {
+	case a := <-w.answer:
+		return a, nil // answerCall has taken the question off the call
+	case <-ctx.Done():
+		s.mu.Lock()
+		if e.waiting == w {
+			e.waiting, e.c.Input = nil, nil
+			e.unanswered = true
+		}
+		s.mu.Unlock()
+		return plugins.Answer{}, ctx.Err()
+	}
+}
+
+// answerCall is the person's answer to the question their call shows: the form's values (accept), or no (decline),
+// or the question closed (cancel), after which a call that fails ends as cancelled.
+func (s *Server) answerCall(q *request) error {
+	var body struct {
+		Question string          `json:"question"`
+		Action   string          `json:"action"`
+		Content  json.RawMessage `json:"content"`
+	}
+	if err := decode(q, &body); err != nil {
+		return err
+	}
+	switch {
+	case body.Question == "":
+		return invalidField("/question", "required", "the question being answered is required")
+	case body.Action != "accept" && body.Action != "decline" && body.Action != "cancel":
+		return invalidField("/action", "enum", "must be accept, decline or cancel")
+	case len(body.Content) > maxArgsBytes:
+		return errorf(http.StatusRequestEntityTooLarge, "too_large", "the answer is too large")
+	}
+	var content map[string]any
+	if body.Action == "accept" {
+		if len(body.Content) == 0 || string(body.Content) == "null" {
+			body.Content = json.RawMessage(`{}`)
+		}
+		if err := json.Unmarshal(body.Content, &content); err != nil || content == nil {
+			return invalidField("/content", "type", "must be a JSON object")
+		}
+	}
+	e, ok := s.call(q.r.PathValue("id"))
+	if !ok {
+		return notFound("call")
+	}
+
+	s.mu.Lock()
+	w := e.waiting
+	open := w != nil && w.id == body.Question && e.c.State == "running"
+	mine := e.person != "" && e.person == string(q.v.Person.ID)
+	s.mu.Unlock()
+	if !mine {
+		return errorf(http.StatusForbidden, "forbidden", "only the person who started the call can answer its question")
+	}
+	if !open {
+		return errorf(http.StatusConflict, "no_question", "the call is not waiting for this answer")
+	}
+	if content != nil {
+		if err := w.form.Validate(content); err != nil {
+			fields := describe(w.schema, err.Error())
+			for i := range fields {
+				if fields[i].Path == "/args" { // describe's name for the whole object
+					fields[i].Path = "/content"
+				}
+			}
+			return &wire.Error{
+				Status: http.StatusBadRequest, Code: "invalid_input",
+				Message: strings.TrimPrefix(fields[0].Path, "/") + ": " + fields[0].Message, Fields: fields,
+			}
+		}
+	}
+
+	s.mu.Lock()
+	if e.waiting != w || e.c.State != "running" {
+		s.mu.Unlock()
+		return errorf(http.StatusConflict, "no_question", "the call is not waiting for this answer")
+	}
+	e.waiting, e.c.Input = nil, nil
+	if body.Action == "cancel" {
+		e.dismissed = true
+	}
+	snapshot := e.c
+	s.mu.Unlock()
+	w.answer <- plugins.Answer{Action: body.Action, Content: content}
+	s.publishCall(snapshot)
+	return s.writeJSON(q, http.StatusOK, snapshot)
 }
 
 // callProgress stores a progress notification. It runs on the plugin's notification goroutine, so it only copies the

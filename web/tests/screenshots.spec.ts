@@ -243,15 +243,15 @@ const SHOTS: Shot[] = [
       await expect(p.getByRole('alertdialog')).toBeVisible()
     },
   },
-  { name: '43-module-device', path: '/devices/tv/items/tv', ready: 'Подключить телевизор' },
+  { name: '43-module-device', path: '/devices/tv/items/tv', ready: 'Подключить кнопкой OK' },
   {
     name: '44-run-progress',
     path: '/devices/tv/items/tv',
     extra: '&slow=1',
-    ready: 'Подключить телевизор',
+    ready: 'Подключить кнопкой OK',
     prepare: async (p) => {
-      await dialog(p, 'Телевизор в гостиной').getByRole('button', { name: 'Подключить телевизор' }).click()
-      await expect(dialog(p, 'Подключить телевизор').getByText('Нажмите OK на пульте телевизора')).toBeVisible({ timeout: 15_000 })
+      await dialog(p, 'Телевизор в гостиной').getByRole('button', { name: 'Подключить кнопкой OK' }).click()
+      await expect(dialog(p, 'Подключить кнопкой OK').getByText('Нажмите OK на пульте телевизора')).toBeVisible({ timeout: 15_000 })
     },
   },
   { name: '45-module-failing', path: '/devices/tv', scenario: 'trouble', ready: 'не отвечает' },

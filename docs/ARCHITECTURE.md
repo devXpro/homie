@@ -122,6 +122,11 @@ verified **at home**; the session cookie is `__Host-homie_session` (`HttpOnly; S
 mutating request also needs the header `X-Homie: 1`. Dangerous actions (install or remove a plugin, update the hub,
 reconnect the tunnel, add a person's access) need a passkey assertion no older than five minutes.
 
+A tool the admin runs reports progress and may ask the person a question in the same window: a code the TV shows,
+for instance. The plugin's result asks (MCP's multi round-trip request), the call shows the question, and the
+person's answer goes back into the same tool call (`POST /calls/{id}/input`). See
+[PLUGINS.md](PLUGINS.md#questions).
+
 ### First run
 
 ```mermaid

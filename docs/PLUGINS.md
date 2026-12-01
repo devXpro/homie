@@ -234,6 +234,27 @@ _ = pluginkit.Progress(ctx, req, 1, 2, "Checking the plug at "+host,
 The admin shows the latest message under a spinner (homie-tv shows "Press OK on the TV remote" this way). When an
 assistant calls, there is no progress token and `Progress` does nothing, so you can call it unconditionally.
 
+A tool can also ask the person for something mid-call, in the same window: a code the device shows, a choice. The
+first round returns a question, and the hub runs the tool again with the answer:
+
+```go
+if r, ok := pluginkit.Answer(req, "code"); ok { // a later round
+	if !r.Accepted() {
+		return closeWhatTheFirstRoundOpened(pluginkit.State(req))
+	}
+	return pair(pluginkit.State(req), r.String("code"))
+}
+id := openPairing() // the first round: the device shows a code
+return pluginkit.Ask("code", pluginkit.Question{
+	Message: "Enter the code the plug shows.",
+	Schema: map[string]any{"type": "object", "required": []string{"code"},
+		"properties": map[string]any{"code": map[string]any{"type": "string", "title": "Code", "minLength": 1}}},
+	I18n: map[string]pluginkit.QuestionText{"ru": {Message: "Введите код с розетки.", Properties: map[string]string{"code": "Код"}}},
+}, id), nil, nil
+```
+
+See [Questions](#questions) for the rules.
+
 ### 8. Serve
 
 ```go
@@ -552,6 +573,34 @@ for it:
 - The admin shows the latest report until the result arrives. A report sent together with the result may be dropped,
   so put the outcome in the result, not in a last report.
 
+#### Questions
+
+A tool asks the person who runs it for input with MCP's multi round-trip request (protocol 2026-07-28, SEP-2322): its
+result carries `inputRequests` (a form elicitation) and a `requestState` instead of content; the hub shows the form
+in the call's window in the admin, then calls the tool again with the same arguments, `inputResponses` and the
+`requestState`. `pluginkit.Ask`, `pluginkit.Answer` and `pluginkit.State` wrap that.
+
+```json
+{"resultType": "input_required", "requestState": "p_7Hq…",
+ "inputRequests": {"code": {"method": "elicitation/create", "params": {"mode": "form",
+   "message": "Enter the code the TV shows on its screen.",
+   "requestedSchema": {"type": "object", "properties": {"code": {"type": "string", "title": "Code", "minLength": 1}},
+                       "required": ["code"]},
+   "_meta": {"homie/i18n": {"ru": {"message": "Введите код с экрана телевизора.", "properties": {"code": "Код с экрана"}}}}}}}}
+```
+
+- The form is flat: string, number, integer, boolean and string enum properties. The hub checks the answer against
+  it before the tool sees it.
+- The answer's `action` is `accept` (with `content`), `decline` or `cancel` (the person closed the question). After a
+  `cancel`, undo what the first round started; a call that then fails ends as cancelled.
+- Keep what the next round needs in your plugin, under an id you put in `requestState`; it comes back unchanged. The
+  rounds are separate calls: the first one returns, so close what you opened if the next round never comes (a call
+  cancelled or timed out while the question shows).
+- The tool's timeout covers the whole call, the person's answers included: raise it (`pluginkit.Timeout`).
+- Only the admin shows questions. A tool that asks in a call from an assistant or the CLI fails there with
+  `needs_admin`, so ask only in admin tools. A call asks at most 9 times.
+- A plugin on an older protocol that sends its own `elicitation/create` request is refused.
+
 ### Lifecycle
 
 - The hub calls `tools/list` after the handshake and again on `notifications/tools/list_changed`, so a plugin can add
@@ -580,6 +629,8 @@ hub. See [SECURITY.md](SECURITY.md#plugins).
 | `I18n(t, lang, Text{Title, Description, Properties})` | adds one language to `_meta "homie/i18n"`; call once per language |
 | `InventoryRef(prop)` | sets `"x-homie-ref": "inventory"` on a `map[string]any` property schema (for a `*jsonschema.Schema`: `Extra[pluginkit.SchemaRef] = pluginkit.RefInventory`) |
 | `Progress(ctx, req, progress, total, message, i18n)` | sends `notifications/progress` when the hub asked for it; a no-op otherwise |
+| `Ask(key, Question{Message, Schema, I18n}, state)` | the result that asks the person a question; the hub runs the tool again with the answer |
+| `Answer(req, key)`, `State(req)` | in that later round: the `Reply` (`Accepted()`, `String(name)`, `Action`, `Content`) and the state `Ask` passed |
 | `DataDir()` | `HOMIE_DATA_DIR`, or `./data` in development; created with mode 0700; absolute |
 | `Caller(req)` | the person and surface from the request `_meta`; empty outside the hub |
 | `Serve(ctx, s)` | MCP over stdio until ctx is done or stdin closes; both return nil |
@@ -588,7 +639,8 @@ hub. See [SECURITY.md](SECURITY.md#plugins).
 The `Meta*`, `Env*`, `SchemaRef` and `RefInventory` constants name the protocol keys and variables above.
 
 On the hub side, `plugins.WithProgress(ctx, func(plugins.Progress))` makes `Host.Call` send the progress token and
-pass every report (progress, total, message and its translations) to the callback while the call runs.
+pass every report (progress, total, message and its translations) to the callback while the call runs, and
+`plugins.WithQuestions(ctx, fn)` hands the tool's questions to `fn`, which returns the person's answer.
 
 ### A plugin in one file
 

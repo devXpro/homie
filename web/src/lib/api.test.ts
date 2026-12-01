@@ -45,6 +45,19 @@ describe('homeApi', () => {
     expect(invalidFields(new Error('x'))).toEqual([])
   })
 
+  it('reads an answer to a call’s question refused as invalid_input like a tool’s form', async () => {
+    stub(
+      json(400, { error: 'invalid_input', message: 'code: too short', fields: [{ path: '/code', code: 'minLength', message: 'too short' }] }),
+      json(409, { error: 'no_question', message: 'the call is not waiting for this answer' }),
+    )
+    const bad = await homeApi.post('/calls/c_1/input', { question: 'q_1', action: 'accept', content: { code: '' } }).catch((e: unknown) => e)
+    expect(isInvalid(bad)).toBe(true)
+    expect(invalidFields(bad)).toEqual([{ path: '/code', code: 'minLength', message: 'too short' }])
+    const gone = await homeApi.post('/calls/c_1/input', { question: 'q_1', action: 'cancel' }).catch((e: unknown) => e)
+    expect(isApiError(gone, 'no_question')).toBe(true)
+    expect(isInvalid(gone)).toBe(false)
+  })
+
   it('treats Cloudflare’s HTML error page as the home being offline', async () => {
     stub(new Response('<h1>Error 1033</h1>', { status: 530, headers: { 'Content-Type': 'text/html' } }))
     expect(isOffline(await homeApi.get('/overview').catch((e: unknown) => e))).toBe(true)

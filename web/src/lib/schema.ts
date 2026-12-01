@@ -53,10 +53,10 @@ function primaryType(s: JSONSchema): string | undefined {
   return s.type
 }
 
-/** enumOptions reads string enums, with labels from x-enumNames or a oneOf of {const, title}. */
+/** enumOptions reads string enums, with labels from x-enumNames (enumNames in an MCP elicitation form) or a oneOf of {const, title}. */
 function enumOptions(s: JSONSchema): EnumOption[] | undefined {
   if (Array.isArray(s.enum) && s.enum.every((v) => typeof v === 'string')) {
-    const names = s['x-enumNames']
+    const names = s['x-enumNames'] ?? s.enumNames
     const titled = Array.isArray(s.oneOf) ? s.oneOf : undefined
     return (s.enum as string[]).map((v, i) => ({
       value: v,

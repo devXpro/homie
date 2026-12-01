@@ -123,6 +123,36 @@ func main() {
 			wd, _ := os.Getwd()
 			return text("env"), map[string]any{"env": os.Environ(), "cwd": wd}, nil
 		})
+	// fake_ask asks for a name and greets it, saying the round's state. The name "again" asks once more with another
+	// message; a question the person closes ends in a failure that names the action.
+	ask := pluginkit.Admin(pluginkit.I18n(&mcp.Tool{Name: "fake_ask", Description: "Asks for a name."}, "ru",
+		pluginkit.Text{Title: "Спросить имя", Description: "Спрашивает имя."}))
+	mcp.AddTool(s, ask, func(_ context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+		q := pluginkit.Question{
+			Message: "What is your name?",
+			Schema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"name": map[string]any{"type": "string", "title": "Name", "minLength": 1, "maxLength": 20}},
+				"required":   []string{"name"},
+			},
+			I18n: map[string]pluginkit.QuestionText{
+				"ru":        {Message: "Как вас зовут?", Properties: map[string]string{"name": "Имя"}},
+				"Not a tag": {Message: "x"}, // skipped by the hub
+			},
+		}
+		r, ok := pluginkit.Answer(req, "name")
+		switch {
+		case !ok:
+			return pluginkit.Ask("name", q, "round-1"), nil, nil
+		case !r.Accepted():
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Nobody answered (" + r.Action + ")."}}}, nil, nil
+		case r.String("name") == "again":
+			q.Message = "Once more: what is your name?"
+			q.I18n["ru"] = pluginkit.QuestionText{Message: "Ещё раз: как вас зовут?", Properties: map[string]string{"name": "Имя"}}
+			return pluginkit.Ask("name", q, "round-2"), nil, nil
+		}
+		return text("Hello, " + r.String("name") + " (" + pluginkit.State(req) + ")."), nil, nil
+	})
 	mcp.AddTool(s, pluginkit.Admin(&mcp.Tool{Name: "fake_add", Description: "Adds the tool fake_<text>."}),
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
 			mcp.AddTool(s, &mcp.Tool{Name: "fake_" + in.Text, Description: "Added at run time."},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -136,6 +137,9 @@ func (f *fakeHost) Call(ctx context.Context, caller hub.Caller, name string, arg
 	f.calls = append(f.calls, fakeCall{Caller: caller, Name: name, Args: string(args)})
 	gate := f.gates[name]
 	f.mu.Unlock()
+	if name == codeTool.Name {
+		return askForCode(ctx)
+	}
 	if fn, ok := ctx.Value(progressKey{}).(func(plugins.Progress)); ok {
 		fn(plugins.Progress{Progress: 1, Total: 2, Message: "Press OK on the TV remote",
 			I18n: map[string]string{"ru": "Нажмите OK на пульте телевизора"}})
@@ -182,6 +186,42 @@ type progressKey struct{}
 
 func testWithProgress(ctx context.Context, fn func(plugins.Progress)) context.Context {
 	return context.WithValue(ctx, progressKey{}, fn)
+}
+
+type questionsKey struct{}
+
+func testWithQuestions(ctx context.Context, fn func(context.Context, plugins.Question) (plugins.Answer, error)) context.Context {
+	return context.WithValue(ctx, questionsKey{}, fn)
+}
+
+// codeTool asks for a pairing code until it gets 1234, like homie-tv's tv_pair_code; tests add it with setTools.
+var codeTool = hub.Tool{
+	PluginID: "tv", Name: "tv_code", Title: "Pair with a code", Audience: hub.AudienceAdmin, Timeout: 30 * time.Second,
+	InputSchema: json.RawMessage(`{"type":"object"}`),
+}
+
+func askForCode(ctx context.Context) (hub.Result, error) {
+	ask, _ := ctx.Value(questionsKey{}).(func(context.Context, plugins.Question) (plugins.Answer, error))
+	if ask == nil {
+		return hub.Result{}, fmt.Errorf("tv_code: %w", hub.ErrNoOneToAsk)
+	}
+	q := plugins.Question{
+		Message: "Enter the code.",
+		Schema:  json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","minLength":4,"maxLength":8}},"required":["code"]}`),
+		I18n:    map[string]plugins.QuestionText{"ru": {Message: "Введите код.", Properties: map[string]string{"code": "Код"}}},
+	}
+	for {
+		a, err := ask(ctx, q)
+		switch {
+		case err != nil:
+			return hub.Result{}, err
+		case a.Action != "accept":
+			return hub.Result{Text: "Not paired (" + a.Action + ").", IsError: true}, nil
+		case a.Content["code"] == "1234":
+			return hub.Result{Text: "Paired."}, nil
+		}
+		q.Message = "Wrong code, again."
+	}
 }
 
 // fakeInstaller is an Installer; Install, and Update with blockUpdates set, block until release receives.

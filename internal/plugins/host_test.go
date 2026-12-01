@@ -159,12 +159,14 @@ func TestListingAndAudiences(t *testing.T) {
 	waitUp(t, h, "fake")
 
 	admin := h.Tools(hub.AudienceAdmin)
-	wantAdmin := []string{"fake_add", "fake_crash", "fake_echo", "fake_env", "fake_fail", "fake_list", "fake_log",
-		"fake_progress", "fake_release", "fake_sleep", "fake_weird", "fake_writer"}
+	wantAdmin := []string{"fake_add", "fake_ask", "fake_crash", "fake_echo", "fake_env", "fake_fail", "fake_list",
+		"fake_log", "fake_progress", "fake_release", "fake_sleep", "fake_weird", "fake_writer"}
 	if got := names(admin); !slices.Equal(got, wantAdmin) {
 		t.Fatalf("admin tools = %v, want %v", got, wantAdmin)
 	}
-	wantAssistant := slices.DeleteFunc(slices.Clone(wantAdmin), func(n string) bool { return n == "fake_add" || n == "fake_weird" })
+	wantAssistant := slices.DeleteFunc(slices.Clone(wantAdmin), func(n string) bool {
+		return n == "fake_add" || n == "fake_ask" || n == "fake_weird"
+	})
 	if got := names(h.Tools(hub.AudienceAssistant)); !slices.Equal(got, wantAssistant) {
 		t.Fatalf("assistant tools = %v, want %v", got, wantAssistant)
 	}
@@ -676,5 +678,90 @@ func TestCallProgress(t *testing.T) {
 				t.Errorf("%d progress sinks left after the calls", left)
 			}
 		})
+	}
+}
+
+// TestCallQuestions runs a tool that asks (multi round-trip): the question reaches the call's question function with
+// its texts and form, the answer goes back into the tool, which may ask again; closing the question, an answer
+// outside the form, a failing question function and a call without one end the way the hub needs.
+func TestCallQuestions(t *testing.T) {
+	h, _ := newHost(t, fastTiming, fake())
+	waitUp(t, h, "fake")
+
+	var asked []Question
+	answers := []Answer{
+		{Action: "accept", Content: map[string]any{"name": "again"}},
+		{Action: "accept", Content: map[string]any{"name": "Ann"}},
+	}
+	ctx := WithQuestions(t.Context(), func(_ context.Context, q Question) (Answer, error) {
+		asked = append(asked, q)
+		a := answers[0]
+		answers = answers[1:]
+		return a, nil
+	})
+	res, err := h.Call(ctx, alice, "fake_ask", nil)
+	if err != nil || res.IsError || res.Text != "Hello, Ann (round-2)." {
+		t.Fatalf("fake_ask = %+v, %v", res, err)
+	}
+	if len(asked) != 2 || asked[0].Message != "What is your name?" || asked[1].Message != "Once more: what is your name?" {
+		t.Fatalf("questions = %+v", asked)
+	}
+	wantI18n := map[string]QuestionText{"ru": {Message: "Как вас зовут?", Properties: map[string]string{"name": "Имя"}}}
+	if !reflect.DeepEqual(asked[0].I18n, wantI18n) {
+		t.Errorf("question i18n = %+v, want %+v", asked[0].I18n, wantI18n)
+	}
+	var schema struct {
+		Type       string                    `json:"type"`
+		Properties map[string]map[string]any `json:"properties"`
+		Required   []string                  `json:"required"`
+	}
+	if err := json.Unmarshal(asked[0].Schema, &schema); err != nil || schema.Type != "object" ||
+		schema.Properties["name"]["title"] != "Name" || !slices.Equal(schema.Required, []string{"name"}) {
+		t.Errorf("question form = %s (%v)", asked[0].Schema, err)
+	}
+
+	// Closing the question reaches the tool, which ends as it likes.
+	ctx = WithQuestions(t.Context(), func(context.Context, Question) (Answer, error) { return Answer{Action: "cancel"}, nil })
+	if res, err := h.Call(ctx, alice, "fake_ask", nil); err != nil || !res.IsError || res.Text != "Nobody answered (cancel)." {
+		t.Errorf("fake_ask with the question closed = %+v, %v", res, err)
+	}
+
+	// An answer outside the form fails the call: the SDK checks it (the admin checks before it answers).
+	ctx = WithQuestions(t.Context(), func(context.Context, Question) (Answer, error) {
+		return Answer{Action: "accept", Content: map[string]any{"name": ""}}, nil
+	})
+	if _, err := h.Call(ctx, alice, "fake_ask", nil); err == nil {
+		t.Error("an answer outside the form was taken")
+	}
+
+	// The question function's error is the call's.
+	boom := errors.New("boom")
+	ctx = WithQuestions(t.Context(), func(context.Context, Question) (Answer, error) { return Answer{}, boom })
+	if _, err := h.Call(ctx, alice, "fake_ask", nil); !errors.Is(err, boom) {
+		t.Errorf("fake_ask with a failing question function = %v, want boom", err)
+	}
+
+	// Without WithQuestions (an assistant, the CLI) nobody can answer.
+	if _, err := h.Call(t.Context(), alice, "fake_ask", nil); !errors.Is(err, hub.ErrNoOneToAsk) {
+		t.Errorf("fake_ask without a question function = %v, want ErrNoOneToAsk", err)
+	}
+}
+
+// TestLegacyPluginQuestion: a plugin of an older protocol asks with a request of its own, outside the call's
+// context, which the hub refuses; the call fails instead of waiting.
+func TestLegacyPluginQuestion(t *testing.T) {
+	h, _ := newHost(t, fastTiming, fake("--legacy"))
+	waitUp(t, h, "fake")
+	asked := false
+	ctx := WithQuestions(t.Context(), func(context.Context, Question) (Answer, error) {
+		asked = true
+		return Answer{Action: "accept", Content: map[string]any{"name": "Ann"}}, nil
+	})
+	res, err := h.Call(ctx, alice, "fake_ask", nil)
+	if err == nil && !res.IsError {
+		t.Fatalf("a legacy plugin's question was answered: %+v", res)
+	}
+	if asked {
+		t.Error("the question function saw a request from outside the call")
 	}
 }

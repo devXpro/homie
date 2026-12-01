@@ -1,6 +1,7 @@
 import { currentLang, Spinner, spring, useLiveMode, useNow, type Me } from '@devxpro/mcp-gatekeeper-ui'
 import { useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
+import { MessageCircleQuestion } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { JobSheet, useJobs } from '@/features/run/jobs'
@@ -55,7 +56,7 @@ function jobTitle(job: Job, plugins: PluginSummary[] | undefined, t: TFunction) 
 
 /**
  * RunningPill floats above the tab bar on phones and sits at the foot of the sidebar on desktop while an action
- * runs with its sheet closed; a tap reopens the sheet.
+ * runs with its sheet closed; a tap reopens the sheet. A call that waits for an answer comes first and says so.
  */
 function RunningPill() {
   const { t } = useTranslation()
@@ -68,7 +69,8 @@ function RunningPill() {
   const overview = useOverview(owner)
   const now = useNow(1000)
   const count = calls.length + jobs.length
-  const first = (calls[0] as Call | undefined) ?? (jobs[0] as Job | undefined)
+  const asking = calls.find((c) => c.input)
+  const first = asking ?? (calls[0] as Call | undefined) ?? (jobs[0] as Job | undefined)
   const lang = currentLang()
   let label = ''
   if (first && 'tool' in first) {
@@ -77,6 +79,7 @@ function RunningPill() {
   } else if (first) {
     label = jobTitle(first, overview.data?.plugins, t)
   }
+  const text = asking ? t('run.question_bg', { title: label }) : count > 1 ? t('run.running_many', { count }) : label
   const open = () => {
     if (!first) return
     if ('tool' in first) openCall(first)
@@ -89,7 +92,7 @@ function RunningPill() {
           <motion.button
             type="button"
             onClick={open}
-            aria-label={t('run.reopen', { title: count > 1 ? t('run.running_many', { count }) : label })}
+            aria-label={asking ? text : t('run.reopen', { title: text })}
             initial={{ opacity: 0, y: 8, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -97,11 +100,13 @@ function RunningPill() {
             whileTap={{ scale: 0.97 }}
             className="pointer-events-auto flex h-11 max-w-full items-center gap-2.5 rounded-full bg-dialog px-4 shadow-[var(--shadow-toast)] ring-[0.5px] ring-separator lg:h-10 lg:w-full lg:rounded-md lg:bg-accent-tint lg:px-3 lg:text-accent-tinted lg:shadow-none lg:ring-0"
           >
-            <Spinner size="sm" className="text-accent lg:text-current" />
-            <span className="min-w-0 flex-1 truncate text-left text-[15px] leading-5 font-semibold">
-              {count > 1 ? t('run.running_many', { count }) : label}
-            </span>
-            {count === 1 && <span className="text-[13px] text-label-2 tabular-nums">{fmtClock(now - new Date(first.startedAt).getTime())}</span>}
+            {asking ? (
+              <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent lg:text-current" />
+            ) : (
+              <Spinner size="sm" className="text-accent lg:text-current" />
+            )}
+            <span className="min-w-0 flex-1 truncate text-left text-[15px] leading-5 font-semibold">{text}</span>
+            {count === 1 && !asking && <span className="text-[13px] text-label-2 tabular-nums">{fmtClock(now - new Date(first.startedAt).getTime())}</span>}
           </motion.button>
         )}
       </AnimatePresence>

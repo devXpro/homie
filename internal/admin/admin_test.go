@@ -83,7 +83,7 @@ func newEnv(t *testing.T, mods ...func(*Options)) *env {
 		Store: st, Host: e.host, Installer: e.inst, Tunnel: e.tun, Activity: e.act,
 		OwnerReady:   func(context.Context) (bool, error) { return e.ready, nil },
 		OnHomeName:   func(n string) { e.mu.Lock(); e.names = append(e.names, n); e.mu.Unlock() },
-		WithProgress: testWithProgress, Version: "0.2.0", LocalName: "operator",
+		WithProgress: testWithProgress, WithQuestions: testWithQuestions, Version: "0.2.0", LocalName: "operator",
 	}
 	for _, m := range mods {
 		m(&opts)

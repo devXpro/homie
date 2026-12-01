@@ -90,7 +90,10 @@ release:
     `homed cloudflare quick` (a temporary link, for trying). Checksums: `checksums.txt`.
 
 # The formula lives in this repository under Formula/ and is committed with the workflow's GITHUB_TOKEN
-# (contents: write): no personal access token and no separate tap repository.
+# (contents: write): no personal access token and no separate tap repository. main only takes changes through a
+# reviewed pull request, so the commit goes to the branch `formula` (GoReleaser creates it from main when missing).
+# After the release the owner fast-forwards main to it and deletes the branch, so the next release starts from main
+# again; until then `brew install homie` gets the previous version.
 # `brews` is deprecated since v2.10 in favour of homebrew_casks, but a cask cannot carry a `service` block, so
 # `brew services` (the LaunchAgent) needs the formula. Revisit when GoReleaser v3 drops it.
 brews:
@@ -101,7 +104,7 @@ brews:
     repository:
       owner: devXpro
       name: homie
-      branch: main
+      branch: formula
       token: "{{ .Env.GITHUB_TOKEN }}"
     directory: Formula
     homepage: https://github.com/devXpro/homie

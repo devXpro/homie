@@ -141,6 +141,9 @@ type Options struct {
 	// WithProgress returns a context that makes PluginHost.Call report the plugin's progress notifications to fn. Nil
 	// means plugins.WithProgress, which is what plugins.Host understands; tests replace it.
 	WithProgress func(ctx context.Context, fn func(plugins.Progress)) context.Context
+	// WithQuestions returns a context that makes PluginHost.Call hand the tool's questions to fn. Nil means
+	// plugins.WithQuestions; tests replace it.
+	WithQuestions func(ctx context.Context, fn func(context.Context, plugins.Question) (plugins.Answer, error)) context.Context
 
 	Version   string // hub version, e.g. "0.2.0"; empty means "dev"
 	Commit    string
@@ -218,6 +221,9 @@ func newServer(opts Options, adjust func(*Server)) (*Server, error) {
 	}
 	if opts.WithProgress == nil {
 		opts.WithProgress = plugins.WithProgress
+	}
+	if opts.WithQuestions == nil {
+		opts.WithQuestions = plugins.WithQuestions
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
