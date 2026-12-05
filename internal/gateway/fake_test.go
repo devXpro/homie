@@ -93,6 +93,8 @@ func (f *fakeHost) Call(ctx context.Context, caller hub.Caller, name string, arg
 		return hub.Result{}, ctx.Err()
 	case "boom":
 		return hub.Result{}, errors.New("broken pipe")
+	case "image":
+		return hub.Result{Text: "Here is the screen.", Images: []hub.Image{{MIMEType: "image/jpeg", Data: []byte("\xff\xd8\xff")}}}, nil
 	case "invalid": // what a go-sdk typed handler returns for arguments its schema rejects
 		return hub.Result{
 			Text:    `validating "arguments": validating root: validating /properties/pin: pattern: "secret-4321" does not match`,

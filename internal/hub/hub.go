@@ -44,7 +44,14 @@ type ToolText struct {
 type Result struct {
 	Text       string          // the plugin's text content, joined with newlines
 	Structured json.RawMessage // structuredContent, if any
+	Images     []Image         // the plugin's image content (a screenshot), passed on to the assistant as is
 	IsError    bool            // the tool ran and reported a failure
+}
+
+// Image is one image a tool returned.
+type Image struct {
+	MIMEType string // "image/jpeg", "image/png"
+	Data     []byte // the raw bytes (MCP base64-encodes them on the wire)
 }
 
 // Caller says who asked; it goes to the activity log and to the plugin as request _meta (the name and Via only).

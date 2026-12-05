@@ -394,12 +394,18 @@ func objectArgs(args json.RawMessage) (json.RawMessage, error) {
 
 func toResult(res *mcp.CallToolResult) (hub.Result, error) {
 	var texts []string
+	var images []hub.Image
 	for _, c := range res.Content {
-		if t, ok := c.(*mcp.TextContent); ok {
-			texts = append(texts, t.Text)
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			texts = append(texts, c.Text)
+		case *mcp.ImageContent:
+			if len(c.Data) > 0 && strings.HasPrefix(c.MIMEType, "image/") {
+				images = append(images, hub.Image{MIMEType: c.MIMEType, Data: c.Data})
+			}
 		}
 	}
-	out := hub.Result{Text: strings.Join(texts, "\n"), IsError: res.IsError}
+	out := hub.Result{Text: strings.Join(texts, "\n"), Images: images, IsError: res.IsError}
 	if res.StructuredContent != nil {
 		b, err := json.Marshal(res.StructuredContent)
 		if err != nil {

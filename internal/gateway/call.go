@@ -100,6 +100,10 @@ func (g *Gateway) mcpToolHandler(tool hub.Tool) mcp.ToolHandler {
 					out.Content = []mcp.Content{&mcp.TextContent{Text: string(s)}}
 				}
 			}
+			// Images (a TV screenshot) go to the assistant as they came: without them it cannot see the screen.
+			for _, img := range res.Images {
+				out.Content = append(out.Content, &mcp.ImageContent{MIMEType: img.MIMEType, Data: img.Data})
+			}
 			return out, nil
 		case errors.Is(err, hub.ErrUnknownTool):
 			return failure("This tool is gone from the home hub. Start a new chat so the tool list reloads."), nil

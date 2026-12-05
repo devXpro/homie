@@ -139,6 +139,13 @@ func TestMCPListAndCall(t *testing.T) {
 	if b, _ := json.Marshal(call.StructuredContent); string(b) != `{"input":"HDMI 1","on":true}` && string(b) != `{"on":true,"input":"HDMI 1"}` {
 		t.Fatalf("structured %s", b)
 	}
+	call, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "tv_power_on", Arguments: map[string]any{"mode": "image"}})
+	if err != nil || call.IsError || len(call.Content) != 2 || text(call) != "Here is the screen." {
+		t.Fatalf("image: %v %+v", err, call)
+	}
+	if img, ok := call.Content[1].(*mcp.ImageContent); !ok || img.MIMEType != "image/jpeg" || string(img.Data) != "\xff\xd8\xff" {
+		t.Fatalf("image content %+v", call.Content[1])
+	}
 	for mode, want := range map[string]string{
 		"fail":    "Living room TV is offline.",
 		"down":    "not running",
@@ -157,15 +164,15 @@ func TestMCPListAndCall(t *testing.T) {
 		t.Fatalf("host call %+v", calls[0])
 	}
 	entries := e.audit.all()
-	if len(entries) != 8 {
+	if len(entries) != 9 { // 8 calls above plus the image one
 		t.Fatalf("%d activity entries", len(entries))
 	}
 	if entries[0].Caller.Via != "claude" || entries[0].Caller.PersonID != "per_alice" ||
 		string(entries[0].Args) != `{"pin":"[redacted]","tv":"living"}` || !entries[0].OK {
 		t.Fatalf("activity %+v (%s)", entries[0], entries[0].Args)
 	}
-	if entries[2].OK || entries[2].Error == "" {
-		t.Fatalf("failed call recorded as ok: %+v", entries[2])
+	if !entries[2].OK || entries[3].OK || entries[3].Error == "" { // [2] is the image call, [3] the first failure
+		t.Fatalf("failed call recorded as ok: %+v", entries[3])
 	}
 }
 
